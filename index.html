@@ -1,4 +1,3 @@
-
 <!DOCTYPE html>
 <html lang="ru">
 <head>
@@ -26,12 +25,9 @@ main{max-width:850px;margin:30px auto;padding:0 15px}
 .panel{margin-bottom:18px}
 h2{font-size:15px;letter-spacing:2px}
 h2 span{color:#e32636}
-input,select{
-width:100%;padding:13px;margin:7px 0 12px;
-background:#080808;border:1px solid #383838;
-color:white;border-radius:3px
-}
+input,select{width:100%;padding:13px;margin:7px 0 12px;background:#080808;border:1px solid #383838;color:white;border-radius:3px}
 button{background:#e32636;color:white;border:0;padding:12px 15px;font-weight:bold;margin:4px 3px 4px 0}
+button:disabled{opacity:.5}
 button.secondary{background:#292929}
 button.danger{background:#5b151d}
 table{width:100%;border-collapse:collapse}
@@ -40,11 +36,9 @@ th{color:#777;font-size:10px}
 .tag{background:#301116;color:#ff6571;padding:5px 8px;font-weight:bold}
 .hidden{display:none}
 .note{font-size:12px;color:#777;line-height:1.5}
+.err{color:#ff6571}
 footer{text-align:center;color:#555;padding:25px;font-size:11px}
-@media(max-width:500px){
-.hero h1{font-size:24px}
-td,th{padding:10px 4px}
-}
+@media(max-width:500px){.hero h1{font-size:24px}td,th{padding:10px 4px}}
 </style>
 </head>
 <body>
@@ -76,12 +70,10 @@ td,th{padding:10px 4px}
 <h2><span>//</span> PLAYER RANKING</h2>
 <input id="search" placeholder="Search player..." oninput="renderPlayers()">
 <table>
-<thead>
-<tr><th>#</th><th>PLAYER</th><th>TIER</th><th></th></tr>
-</thead>
+<thead><tr><th>#</th><th>PLAYER</th><th>TIER</th><th></th></tr></thead>
 <tbody id="players"></tbody>
 </table>
-<p id="empty" class="note">No players found.</p>
+<p id="empty" class="note">Loading...</p>
 </section>
 
 <section class="panel" id="tiers">
@@ -98,30 +90,26 @@ td,th{padding:10px 4px}
 
 <div id="login">
 <p class="note">OWNER ACCESS REQUIRED</p>
-<input id="password" type="password" placeholder="Owner password">
-<button onclick="login()">LOGIN</button>
+<input id="repo" placeholder="GitHub repo (username/uncharted-pvp)">
+<input id="token" type="password" placeholder="Owner token">
+<button id="loginBtn" onclick="login()">LOGIN</button>
+<p id="loginErr" class="note err"></p>
 </div>
 
 <div id="admin" class="hidden">
 <p style="color:#e32636">OWNER ACCESS GRANTED</p>
 <input id="name" placeholder="Player nickname">
-
 <select id="rank">
-<option>HT1</option>
-<option>LT1</option>
-<option>HT2</option>
-<option>LT2</option>
-<option>HT3</option>
-<option>LT3</option>
-<option>HT4</option>
-<option>LT4</option>
-<option>HT5</option>
-<option>LT5</option>
+<option>HT1</option><option>LT1</option>
+<option>HT2</option><option>LT2</option>
+<option>HT3</option><option>LT3</option>
+<option>HT4</option><option>LT4</option>
+<option>HT5</option><option>LT5</option>
 </select>
-
-<button onclick="addPlayer()">ADD PLAYER</button>
+<button id="addBtn" onclick="addPlayer()">ADD PLAYER</button>
 <button class="secondary" onclick="logout()">LOGOUT</button>
 <p class="note">Use EDIT or X in the ranking table to manage players.</p>
+<p id="adminErr" class="note err"></p>
 </div>
 </section>
 </main>
@@ -129,152 +117,203 @@ td,th{padding:10px 4px}
 <footer>UNCHARTED PVP • COMMUNITY RANKING</footer>
 
 <script>
-const OWNER_PASSWORD = "Ddrreeqq0099";
-
-let players = [];
-
-try{
-players=JSON.parse(localStorage.getItem("unchartedPlayers")||"[]");
-if(!Array.isArray(players))players=[];
-}catch(e){players=[];}
-
+const TIERS=["HT1","LT1","HT2","LT2","HT3","LT3","HT4","LT4","HT5","LT5"];
+const FILE="players.json";
+let players=[];
 let isOwner=false;
+let busy=false;
 
-function save(){
-localStorage.setItem("unchartedPlayers",JSON.stringify(players));
+function detectRepo(){
+  const h=location.hostname;
+  if(h.endsWith(".github.io")){
+    const repo=location.pathname.split("/")[1];
+    if(repo)return h.split(".")[0]+"/"+repo;
+  }
+  return "";
+}
+function store(k,v){try{v===null?localStorage.removeItem(k):localStorage.setItem(k,v)}catch(e){}}
+function read(k){try{return localStorage.getItem(k)||""}catch(e){return ""}}
+
+let repo=detectRepo()||read("uc_repo");
+let token=read("uc_token");
+
+const $=id=>document.getElementById(id);
+const apiUrl=()=>"https://api.github.com/repos/"+repo+"/contents/"+FILE;
+const headers=(auth)=>{
+  const h={Accept:"application/vnd.github+json"};
+  if(auth)h.Authorization="Bearer "+token;
+  return h;
+};
+
+function decode(b64){
+  const bin=atob(b64.replace(/\s/g,""));
+  const bytes=Uint8Array.from(bin,c=>c.charCodeAt(0));
+  return new TextDecoder().decode(bytes);
+}
+function encode(str){
+  const bytes=new TextEncoder().encode(str);
+  let bin="";
+  bytes.forEach(b=>bin+=String.fromCharCode(b));
+  return btoa(bin);
 }
 
-function login(){
-if(document.getElementById("password").value===OWNER_PASSWORD){
-isOwner=true;
-document.getElementById("login").classList.add("hidden");
-document.getElementById("admin").classList.remove("hidden");
-renderPlayers();
-}else{
-alert("Wrong password!");
+async function loadPlayers(){
+  if(!repo){
+    $("empty").textContent="Site is not connected to a repository yet.";
+    $("empty").style.display="block";
+    return;
+  }
+  try{
+    const r=await fetch(apiUrl()+"?t="+Date.now(),{headers:headers(false),cache:"no-store"});
+    if(r.status===404){players=[];}
+    else if(r.ok){
+      const data=await r.json();
+      const list=JSON.parse(decode(data.content));
+      players=Array.isArray(list)?list:[];
+    }else throw new Error(r.status);
+    $("empty").textContent="No players found.";
+  }catch(e){
+    $("empty").textContent="Could not load players. Try again later.";
+  }
+  renderPlayers();
 }
+
+async function commit(next,message){
+  const h=headers(true);
+  let sha;
+  const g=await fetch(apiUrl()+"?t="+Date.now(),{headers:h,cache:"no-store"});
+  if(g.ok){sha=(await g.json()).sha;}
+  else if(g.status!==404)throw new Error("GitHub error "+g.status);
+  const body={message:message,content:encode(JSON.stringify(next,null,1))};
+  if(sha)body.sha=sha;
+  const p=await fetch(apiUrl(),{method:"PUT",headers:{...h,"Content-Type":"application/json"},body:JSON.stringify(body)});
+  if(!p.ok)throw new Error(p.status===401||p.status===403?"Token has no write access":"GitHub error "+p.status);
+  players=next;
+}
+
+async function run(message,next){
+  if(!isOwner||busy)return;
+  busy=true;
+  $("adminErr").textContent="Saving...";
+  try{
+    await commit(next,message);
+    $("adminErr").textContent="";
+  }catch(e){
+    $("adminErr").textContent="Not saved: "+e.message;
+  }
+  busy=false;
+  renderPlayers();
+}
+
+async function verify(){
+  const r=await fetch("https://api.github.com/repos/"+repo,{headers:headers(true)});
+  if(!r.ok)throw new Error("Wrong token or repository");
+  const data=await r.json();
+  if(!data.permissions||!data.permissions.push)throw new Error("Token has no write access");
+}
+
+function showAdmin(on){
+  isOwner=on;
+  $("login").classList.toggle("hidden",on);
+  $("admin").classList.toggle("hidden",!on);
+  renderPlayers();
+}
+
+async function login(){
+  $("loginErr").textContent="";
+  repo=detectRepo()||$("repo").value.trim();
+  token=$("token").value.trim();
+  if(!repo||!token){$("loginErr").textContent="Enter repo and token.";return;}
+  $("loginBtn").disabled=true;
+  try{
+    await verify();
+    store("uc_repo",repo);
+    store("uc_token",token);
+    $("token").value="";
+    showAdmin(true);
+    loadPlayers();
+  }catch(e){
+    $("loginErr").textContent=e.message;
+  }
+  $("loginBtn").disabled=false;
 }
 
 function logout(){
-isOwner=false;
-document.getElementById("login").classList.remove("hidden");
-document.getElementById("admin").classList.add("hidden");
-document.getElementById("password").value="";
-renderPlayers();
+  token="";
+  store("uc_token",null);
+  showAdmin(false);
 }
 
 function addPlayer(){
-if(!isOwner)return;
-
-const name=document.getElementById("name").value.trim();
-const rank=document.getElementById("rank").value;
-
-if(!name){
-alert("Enter nickname!");
-return;
+  const name=$("name").value.trim();
+  const rank=$("rank").value;
+  if(!name){alert("Enter nickname!");return;}
+  $("name").value="";
+  run("Add "+name,players.concat([{name:name,rank:rank}]));
 }
 
-players.push({name:name,rank:rank});
-save();
-document.getElementById("name").value="";
-renderPlayers();
+function editPlayer(p){
+  const newName=prompt("Player nickname:",p.name);
+  if(newName===null)return;
+  if(!newName.trim()){alert("Nickname cannot be empty");return;}
+  const newRank=prompt("New rank: "+TIERS.join(", "),p.rank);
+  if(newRank===null)return;
+  const rank=newRank.toUpperCase();
+  if(!TIERS.includes(rank)){alert("Invalid rank");return;}
+  run("Edit "+p.name,players.map(x=>x===p?{name:newName.trim(),rank:rank}:x));
 }
 
-function editPlayer(index){
-if(!isOwner)return;
-
-const p=players[index];
-const newName=prompt("Player nickname:",p.name);
-if(newName===null)return;
-
-if(!newName.trim()){
-alert("Nickname cannot be empty");
-return;
-}
-
-const newRank=prompt(
-"New rank: HT1, LT1, HT2, LT2, HT3, LT3, HT4, LT4, HT5, LT5",
-p.rank
-);
-
-if(newRank===null)return;
-
-const valid=["HT1","LT1","HT2","LT2","HT3","LT3","HT4","LT4","HT5","LT5"];
-
-if(!valid.includes(newRank.toUpperCase())){
-alert("Invalid rank");
-return;
-}
-
-players[index]={
-name:newName.trim(),
-rank:newRank.toUpperCase()
-};
-
-save();
-renderPlayers();
-}
-
-function deletePlayer(index){
-if(!isOwner)return;
-
-if(confirm("Delete "+players[index].name+"?")){
-players.splice(index,1);
-save();
-renderPlayers();
-}
+function deletePlayer(p){
+  if(confirm("Delete "+p.name+"?"))run("Delete "+p.name,players.filter(x=>x!==p));
 }
 
 function renderPlayers(){
-const body=document.getElementById("players");
-const q=document.getElementById("search").value.toLowerCase();
-
-body.replaceChildren();
-let shown=0;
-
-players.forEach((p,i)=>{
-if(!p.name.toLowerCase().includes(q))return;
-
-shown++;
-
-const tr=document.createElement("tr");
-const place=document.createElement("td");
-place.textContent=String(i+1).padStart(2,"0");
-
-const player=document.createElement("td");
-player.textContent=p.name;
-
-const tier=document.createElement("td");
-const tag=document.createElement("span");
-tag.className="tag";
-tag.textContent=p.rank;
-tier.appendChild(tag);
-
-const actions=document.createElement("td");
-
-if(isOwner){
-const edit=document.createElement("button");
-edit.className="secondary";
-edit.textContent="EDIT";
-edit.onclick=()=>editPlayer(i);
-
-const del=document.createElement("button");
-del.className="danger";
-del.textContent="X";
-del.onclick=()=>deletePlayer(i);
-
-actions.append(edit,del);
+  const body=$("players");
+  const q=$("search").value.toLowerCase();
+  body.replaceChildren();
+  const sorted=players.slice().sort((a,b)=>TIERS.indexOf(a.rank)-TIERS.indexOf(b.rank));
+  let shown=0;
+  sorted.forEach((p,i)=>{
+    if(!String(p.name).toLowerCase().includes(q))return;
+    shown++;
+    const tr=document.createElement("tr");
+    const place=document.createElement("td");
+    place.textContent=String(i+1).padStart(2,"0");
+    const player=document.createElement("td");
+    player.textContent=p.name;
+    const tier=document.createElement("td");
+    const tag=document.createElement("span");
+    tag.className="tag";
+    tag.textContent=p.rank;
+    tier.appendChild(tag);
+    const actions=document.createElement("td");
+    if(isOwner){
+      const edit=document.createElement("button");
+      edit.className="secondary";
+      edit.textContent="EDIT";
+      edit.onclick=()=>editPlayer(p);
+      const del=document.createElement("button");
+      del.className="danger";
+      del.textContent="X";
+      del.onclick=()=>deletePlayer(p);
+      actions.append(edit,del);
+    }
+    tr.append(place,player,tier,actions);
+    body.appendChild(tr);
+  });
+  $("count").textContent=players.length;
+  $("empty").style.display=shown?"none":"block";
 }
 
-tr.append(place,player,tier,actions);
-body.appendChild(tr);
-});
-
-document.getElementById("count").textContent=players.length;
-document.getElementById("empty").style.display=shown?"none":"block";
-}
-
-renderPlayers();
+(async function init(){
+  if(detectRepo())$("repo").classList.add("hidden");
+  else $("repo").value=repo;
+  await loadPlayers();
+  if(repo&&token){
+    try{await verify();showAdmin(true);}
+    catch(e){store("uc_token",null);token="";}
+  }
+})();
 </script>
 
 </body>
